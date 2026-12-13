@@ -1,0 +1,50 @@
+name: One-time author privacy migration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/privacy.yml']
+permissions:
+  contents: write
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.repository == 'yoorrard/kosilkosil' && github.event.before == '0cf5a4d74e53848ab4440c36685935b6a6c6b446'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: migrate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "0cf5a4d74e53848ab4440c36685935b6a6c6b446"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/privacy.yml
+          test -z "$(git rev-list --merges HEAD)"
+          export GIT_AUTHOR_NAME=yoorrard GIT_COMMITTER_NAME=yoorrard
+          export GIT_AUTHOR_EMAIL=219247471+yoorrard@users.noreply.github.com
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          parents=()
+          for old in $(git rev-list --reverse HEAD); do
+            export GIT_AUTHOR_DATE="$(git show -s --format=%aI "$old")"
+            export GIT_COMMITTER_DATE="$(git show -s --format=%cI "$old")"
+            if [ "$(git show -s --format=%an "$old")" = 'github-actions[bot]' ]; then
+              new=$(git show -s --format=%B "$old" | GIT_AUTHOR_NAME='github-actions[bot]' GIT_COMMITTER_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' git commit-tree "$old^{tree}" "${parents[@]}")
+            else
+              new=$(git show -s --format=%B "$old" | git commit-tree "$old^{tree}" "${parents[@]}")
+            fi
+            parents=(-p "$new")
+          done
+          git diff --exit-code --quiet HEAD "$new"
+          test "$(git rev-list --count "$new")" = "$(git rev-list --count HEAD)"
+          echo "tip=$new" >> "$GITHUB_OUTPUT"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TIP: ${{ steps.migrate.outputs.tip }}
+        run: |
+          gh auth setup-git
+          git push --force-with-lease=refs/heads/main:$GITHUB_SHA origin "$TIP:refs/heads/main"
